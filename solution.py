@@ -1,48 +1,43 @@
-import torch
 import numpy as np
 import pandas as pd
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-from torch.utils.data import DataLoader, TensorDataset
-import random
-import os
+import re
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 
-def set_seed(seed=42):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+def extract_sentences(text):
+    parts = re.split(r'\[S\d+\]', text)
+    sentences = [p.strip() for p in parts if p.strip()]
+    return sentences
 
 def main():
-    set_seed()
-
     test_data = np.load('test.npz')
     ids = test_data['ids']
     texts = test_data['input_str']
 
-    model_path = 'RinKana/deberta-v3-small-Spliced-In-Sentence'
-
-    tokenizer = AutoTokenizer.from_pretrained(model_path)
-    model = AutoModelForSequenceClassification.from_pretrained(model_path)
-
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    model.to(device)
-    model.eval()
-
     predictions = []
 
-    print("Tokenizing test data...")
-    batch_size = 8  # Use smaller batch size to avoid timeout/OOM on CPU
+    for i, text in enumerate(texts):
+        sents = extract_sentences(text)
+        if len(sents) == 0:
+            predictions.append(0)
+            continue
 
-    for i in range(0, len(texts), batch_size):
-        batch_texts = list(texts[i:i+batch_size])
-        inputs = tokenizer(batch_texts, return_tensors='pt', padding=True, truncation=True, max_length=512)
-        inputs = {k: v.to(device) for k, v in inputs.items()}
+        vectorizer = TfidfVectorizer(stop_words='english', ngram_range=(1,2))
+        try:
+            X = vectorizer.fit_transform(sents)
+        except ValueError:
+            predictions.append(0)
+            continue
 
-        with torch.no_grad():
-            outputs = model(**inputs)
-            preds = torch.argmax(outputs.logits, dim=1).cpu().numpy()
-            predictions.extend(preds)
+        sims = cosine_similarity(X)
+
+        scores = []
+        for j in range(len(sents)):
+            other_sims = np.delete(sims[j], j)
+            scores.append(np.mean(other_sims))
+
+        pred = np.argmin(scores)
+        predictions.append(pred)
 
     df = pd.DataFrame({
         'id': ids,
